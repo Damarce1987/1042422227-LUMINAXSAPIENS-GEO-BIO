@@ -1,0 +1,6 @@
+{
+  "name": "Luminax Nexus Core Enterprise",
+  "description": "Arquitectura inteligente para la gestión de recursos, cumplimiento normativo DIAN y exploración geo-estratégica con oráculo antártico, motor de reglas Sapiens y bus de eventos distribuido.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
