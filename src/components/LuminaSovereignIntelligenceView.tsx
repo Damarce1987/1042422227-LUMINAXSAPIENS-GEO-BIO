@@ -4,6 +4,12 @@ import {
   Radio,
   TrendingUp,
   AlertTriangle,
+  RotateCcw,
+  SlidersHorizontal,
+  Download,
+  Plus,
+  Ban,
+  CheckCircle2,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -17,8 +23,26 @@ import {
   PolarGrid,
   PolarAngleAxis,
   Radar,
+  Legend,
 } from "recharts";
 import { playResonanceTone } from "../utils/audio";
+import {
+  CANONICAL_ICT_WEIGHTS,
+  GREEN_RESOURCE_LABELS,
+  GreenResourceKey,
+  ICT_VARIABLE_META,
+  IctEvaluationResult,
+  IctVariableKey,
+  IctWeights,
+  RED_LAYER_RULES,
+  RedLayerFlags,
+  RedLayerKey,
+  YELLOW_LAYER_RULES,
+  YellowLayerFlags,
+  YellowLayerKey,
+  computeSha256Hex,
+  evaluateIct,
+} from "../utils/ictEngine";
 
 type SovereignSubTab = "MOTOR_ICT" | "TECTONICO_EREM" | "MODELO_FINANCIERO_SFM";
 
@@ -33,12 +57,26 @@ interface SectorCandidate {
   env: number;
   mkt: number;
   inf: number;
-  redLayerBlocked: boolean;
-  redLayerReason?: string;
-  yellowPenaltyPts: number;
-  yellowReason?: string;
+  redFlags: RedLayerFlags;
+  yellowFlags: YellowLayerFlags;
+  yellowCustomPenalty: number;
+  greenResources: GreenResourceKey[];
   targetMineral: string;
   signalsCount: number;
+}
+
+interface IctAuditSnapshot {
+  id: string;
+  timestampIso: string;
+  sectorId: string;
+  sectorName: string;
+  formulaMode: "GEOMETRICA" | "LINEAL";
+  ictGeometric: number;
+  ictLinear: number;
+  tier: string;
+  redBlocked: boolean;
+  yellowPenaltyTotal: number;
+  sha256: string;
 }
 
 const INITIAL_SECTORS: SectorCandidate[] = [
@@ -53,8 +91,20 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     env: 90,
     mkt: 85,
     inf: 82,
-    redLayerBlocked: false,
-    yellowPenaltyPts: 0,
+    redFlags: {
+      parqueNacional: false,
+      humedalProtegido: false,
+      reservaEcologicaAspa: false,
+      areaProhibidaLegal: false,
+    },
+    yellowFlags: {
+      territorioIndigena: false,
+      proteccionHidrica: false,
+      corredorBiologico: false,
+      patrimonioArqueologico: false,
+    },
+    yellowCustomPenalty: 0,
+    greenResources: ["litio", "ree", "agua"],
     targetMineral: "Litio + Tierras Raras + Acuífero Profundo",
     signalsCount: 4,
   },
@@ -69,10 +119,20 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     env: 10,
     mkt: 90,
     inf: 45,
-    redLayerBlocked: true,
-    redLayerReason: "Capa Roja: Superposición con Parque Nacional y Humedal Protegido",
-    yellowPenaltyPts: 20,
-    yellowReason: "Capa Amarilla: Corredor biológico",
+    redFlags: {
+      parqueNacional: true,
+      humedalProtegido: true,
+      reservaEcologicaAspa: false,
+      areaProhibidaLegal: false,
+    },
+    yellowFlags: {
+      territorioIndigena: false,
+      proteccionHidrica: false,
+      corredorBiologico: true,
+      patrimonioArqueologico: false,
+    },
+    yellowCustomPenalty: 0,
+    greenResources: ["cobre", "litio"],
     targetMineral: "Cobre / Litio (Objetivo Descartado)",
     signalsCount: 3,
   },
@@ -87,9 +147,20 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     env: 76,
     mkt: 85,
     inf: 70,
-    redLayerBlocked: false,
-    yellowPenaltyPts: 8,
-    yellowReason: "Capa Amarilla: Zona de amortiguamiento hídrico (-8 pts)",
+    redFlags: {
+      parqueNacional: false,
+      humedalProtegido: false,
+      reservaEcologicaAspa: false,
+      areaProhibidaLegal: false,
+    },
+    yellowFlags: {
+      territorioIndigena: false,
+      proteccionHidrica: true,
+      corredorBiologico: false,
+      patrimonioArqueologico: false,
+    },
+    yellowCustomPenalty: 0,
+    greenResources: ["litio", "agua"],
     targetMineral: "Salmuera de Litio + Potasio",
     signalsCount: 4,
   },
@@ -104,9 +175,20 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     env: 68,
     mkt: 88,
     inf: 60,
-    redLayerBlocked: false,
-    yellowPenaltyPts: 12,
-    yellowReason: "Capa Amarilla: Consulta previa territorial (-12 pts)",
+    redFlags: {
+      parqueNacional: false,
+      humedalProtegido: false,
+      reservaEcologicaAspa: false,
+      areaProhibidaLegal: false,
+    },
+    yellowFlags: {
+      territorioIndigena: true,
+      proteccionHidrica: false,
+      corredorBiologico: false,
+      patrimonioArqueologico: false,
+    },
+    yellowCustomPenalty: 2,
+    greenResources: ["litio", "ree", "niquel"],
     targetMineral: "Litio 87% · REE 76% · ICM 82",
     signalsCount: 4,
   },
@@ -143,6 +225,13 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
   const [subTab, setSubTab] = useState<SovereignSubTab>("MOTOR_ICT");
   const [sectors, setSectors] = useState<SectorCandidate[]>(INITIAL_SECTORS);
   const [selectedSectorId, setSelectedSectorId] = useState<string>("SECTOR-A");
+  const [weights, setWeights] = useState<IctWeights>(CANONICAL_ICT_WEIGHTS);
+  const [showWeightEditor, setShowWeightEditor] = useState<boolean>(false);
+  const [formulaMode, setFormulaMode] = useState<"GEOMETRICA" | "LINEAL">("GEOMETRICA");
+  const [auditSnapshots, setAuditSnapshots] = useState<IctAuditSnapshot[]>([]);
+  const [showAddSectorForm, setShowAddSectorForm] = useState<boolean>(false);
+  const [newSectorName, setNewSectorName] = useState<string>("");
+  const [isHashing, setIsHashing] = useState<boolean>(false);
 
   // Tectonic & EREM live simulator state
   const [stressIndex, setStressIndex] = useState<number>(82);
@@ -165,43 +254,203 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
   const [iveInputs, setIveInputs] = useState({ pg: 85, fm: 85, fa: 70, fr: 30 });
   const [ihsScore, setIhsScore] = useState<number>(81);
 
-  const computeIct = (s: SectorCandidate) => {
-    const raw =
-      s.geo * 0.2 +
-      s.gpf * 0.15 +
-      s.hyd * 0.15 +
-      s.tec * 0.1 +
-      s.reg * 0.15 +
-      s.env * 0.1 +
-      s.mkt * 0.1 +
-      s.inf * 0.05;
-    const adjusted = Math.max(0, Math.round(raw - s.yellowPenaltyPts));
-    if (s.redLayerBlocked) {
-      return { score: adjusted, effectiveState: "BLOQUEADO · DESCARTAR", tier: "BLOCKED" as const };
-    }
-    if (adjusted >= 80) {
-      return { score: adjusted, effectiveState: "PRIORIDAD 1 · ACTIVO ESTRATÉGICO", tier: "PRIORITY" as const };
-    }
-    if (adjusted >= 60) {
-      return { score: adjusted, effectiveState: "PRIORIZAR EXPLORACIÓN", tier: "WATCH_HIGH" as const };
-    }
-    if (adjusted >= 40) {
-      return { score: adjusted, effectiveState: "MONITOREAR", tier: "WATCH" as const };
-    }
-    return { score: adjusted, effectiveState: "DESCARTAR", tier: "DISCARD" as const };
-  };
+  const sectorEvaluations = useMemo(() => {
+    const map: Record<string, IctEvaluationResult> = {};
+    sectors.forEach((s) => {
+      map[s.id] = evaluateIct(
+        {
+          geo: s.geo,
+          gpf: s.gpf,
+          hyd: s.hyd,
+          tec: s.tec,
+          reg: s.reg,
+          env: s.env,
+          mkt: s.mkt,
+          inf: s.inf,
+        },
+        weights,
+        s.redFlags,
+        s.yellowFlags,
+        s.yellowCustomPenalty,
+        s.greenResources
+      );
+    });
+    return map;
+  }, [sectors, weights]);
+
+  const rankedSectors = useMemo(() => {
+    return [...sectors].sort((a, b) => {
+      const evA = sectorEvaluations[a.id];
+      const evB = sectorEvaluations[b.id];
+      const scoreA = formulaMode === "GEOMETRICA" ? evA.finalScoreGeometric : evA.finalScoreLinear;
+      const scoreB = formulaMode === "GEOMETRICA" ? evB.finalScoreGeometric : evB.finalScoreLinear;
+      return scoreB - scoreA;
+    });
+  }, [sectors, sectorEvaluations, formulaMode]);
 
   const selectedSector = useMemo(
     () => sectors.find((s) => s.id === selectedSectorId) || sectors[0],
     [sectors, selectedSectorId]
   );
 
-  const selectedIct = useMemo(() => computeIct(selectedSector), [selectedSector]);
+  const selectedIct = sectorEvaluations[selectedSector.id];
+
+  const negativeSpaceStats = useMemo(() => {
+    const blockedCount = sectors.filter((s) => sectorEvaluations[s.id].redBlocked).length;
+    const priorityCount = sectors.filter((s) => sectorEvaluations[s.id].tier === "PRIORITY").length;
+    const discardCount = sectors.filter((s) => sectorEvaluations[s.id].tier === "DISCARD").length;
+    return {
+      total: sectors.length,
+      blockedCount,
+      priorityCount,
+      discardCount,
+      excludedPct: Math.round(((blockedCount + discardCount) / Math.max(1, sectors.length)) * 100),
+    };
+  }, [sectors, sectorEvaluations]);
 
   const updateSelectedSectorField = (patch: Partial<SectorCandidate>) => {
     setSectors((prev) =>
       prev.map((s) => (s.id === selectedSector.id ? { ...s, ...patch } : s))
     );
+  };
+
+  const toggleRedFlag = (key: RedLayerKey) => {
+    const nextVal = !selectedSector.redFlags[key];
+    playResonanceTone(nextVal ? 210 : 720, 160);
+    updateSelectedSectorField({
+      redFlags: { ...selectedSector.redFlags, [key]: nextVal },
+    });
+  };
+
+  const toggleYellowFlag = (key: YellowLayerKey) => {
+    const nextVal = !selectedSector.yellowFlags[key];
+    playResonanceTone(nextVal ? 420 : 680, 120);
+    updateSelectedSectorField({
+      yellowFlags: { ...selectedSector.yellowFlags, [key]: nextVal },
+    });
+  };
+
+  const toggleGreenResource = (key: GreenResourceKey) => {
+    const exists = selectedSector.greenResources.includes(key);
+    const next = exists
+      ? selectedSector.greenResources.filter((r) => r !== key)
+      : [...selectedSector.greenResources, key];
+    updateSelectedSectorField({ greenResources: next });
+  };
+
+  const handleNormalizeWeights = () => {
+    const sum = (Object.values(weights) as number[]).reduce((a, b) => a + b, 0);
+    if (sum <= 0) {
+      setWeights(CANONICAL_ICT_WEIGHTS);
+      return;
+    }
+    const normalized = {} as IctWeights;
+    (Object.keys(weights) as IctVariableKey[]).forEach((k) => {
+      normalized[k] = Number((weights[k] / sum).toFixed(4));
+    });
+    setWeights(normalized);
+    playResonanceTone(740, 140);
+  };
+
+  const handleResetIctEngine = () => {
+    setSectors(INITIAL_SECTORS);
+    setWeights(CANONICAL_ICT_WEIGHTS);
+    setSelectedSectorId("SECTOR-A");
+    playResonanceTone(640, 150);
+  };
+
+  const handleAddSector = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newSectorName.trim();
+    if (!trimmed) return;
+    const nextId = `LMX-${Math.floor(300 + Math.random() * 600)}`;
+    const created: SectorCandidate = {
+      id: nextId,
+      name: `${nextId} · ${trimmed}`,
+      geo: 75,
+      gpf: 72,
+      hyd: 70,
+      tec: 74,
+      reg: 78,
+      env: 76,
+      mkt: 75,
+      inf: 65,
+      redFlags: {
+        parqueNacional: false,
+        humedalProtegido: false,
+        reservaEcologicaAspa: false,
+        areaProhibidaLegal: false,
+      },
+      yellowFlags: {
+        territorioIndigena: false,
+        proteccionHidrica: false,
+        corredorBiologico: false,
+        patrimonioArqueologico: false,
+      },
+      yellowCustomPenalty: 0,
+      greenResources: ["litio"],
+      targetMineral: "Evaluación territorial preliminar",
+      signalsCount: 2,
+    };
+    setSectors((prev) => [...prev, created]);
+    setSelectedSectorId(nextId);
+    setNewSectorName("");
+    setShowAddSectorForm(false);
+    playResonanceTone(780, 160);
+  };
+
+  const handleRecordAuditSnapshot = async () => {
+    setIsHashing(true);
+    try {
+      const timestampIso = new Date().toISOString();
+      const payload = {
+        timestampIso,
+        sector: selectedSector,
+        weights,
+        result: selectedIct,
+      };
+      const sha256 = await computeSha256Hex(payload);
+      const snap: IctAuditSnapshot = {
+        id: `ICT-${String(auditSnapshots.length + 1).padStart(3, "0")}`,
+        timestampIso,
+        sectorId: selectedSector.id,
+        sectorName: selectedSector.name,
+        formulaMode,
+        ictGeometric: selectedIct.finalScoreGeometric,
+        ictLinear: selectedIct.finalScoreLinear,
+        tier: selectedIct.effectiveState,
+        redBlocked: selectedIct.redBlocked,
+        yellowPenaltyTotal: selectedIct.yellowPenaltyTotal,
+        sha256,
+      };
+      setAuditSnapshots((prev) => [snap, ...prev].slice(0, 12));
+      playResonanceTone(880, 180);
+    } finally {
+      setIsHashing(false);
+    }
+  };
+
+  const handleExportIctJson = () => {
+    const exportPayload = {
+      exportedAt: new Date().toISOString(),
+      formula: "ICT_geom = prod(x_i ^ w_i) * (1 - yellow_penalty/100); 0 if any Red Layer active",
+      weights,
+      formulaMode,
+      evaluations: sectors.map((s) => ({
+        sector: s,
+        evaluation: sectorEvaluations[s.id],
+      })),
+      auditSnapshots,
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `lumina_ict_evaluacion_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   // Tectonic Stress Alert Classification
@@ -335,14 +584,170 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
         </header>
 
         {/* ========================================================================= */}
-        {/* TAB 1: MOTOR CENTRAL DE DECISIÓN ICT (CAPA ROJA / AMARILLA / VERDE)       */}
+        {/* TAB 1: MOTOR CENTRAL DE DECISIÓN ICT (FÓRMULA GEOMÉTRICA + 3 CAPAS)       */}
         {/* ========================================================================= */}
         {subTab === "MOTOR_ICT" && (
           <section className="space-y-6">
-            {/* Ranking Strip */}
+            {/* Engine Toolbar: Mode Switch, Weight Validator & Actions */}
+            <div className="p-4 rounded-xl bg-neutral-950 border border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-black border border-white/10">
+                  <button
+                    onClick={() => setFormulaMode("GEOMETRICA")}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                      formulaMode === "GEOMETRICA"
+                        ? "bg-cyan-950/80 text-cyan-300 border border-cyan-400/50"
+                        : "text-neutral-400 hover:text-white border border-transparent"
+                    }`}
+                  >
+                    Geométrica (Estricta)
+                  </button>
+                  <button
+                    onClick={() => setFormulaMode("LINEAL")}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                      formulaMode === "LINEAL"
+                        ? "bg-neutral-800 text-white border border-white/20"
+                        : "text-neutral-400 hover:text-white border border-transparent"
+                    }`}
+                  >
+                    Lineal (Referencia)
+                  </button>
+                </div>
+
+                <div className="text-xs font-mono text-neutral-400 flex flex-wrap items-center gap-2">
+                  <span>
+                    Suma de pesos:{" "}
+                    <strong className={selectedIct.weightsValid ? "text-emerald-400" : "text-amber-400"}>
+                      {(selectedIct.weightsSum * 100).toFixed(1)}%
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    Exclusión negativa: {negativeSpaceStats.blockedCount + negativeSpaceStats.discardCount}/{negativeSpaceStats.total} ({negativeSpaceStats.excludedPct}%)
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setShowWeightEditor((v) => !v)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-black hover:border-cyan-400/40 text-xs text-neutral-200 transition cursor-pointer whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{showWeightEditor ? "Ocultar pesos" : "Ajustar pesos"}</span>
+                </button>
+                <button
+                  onClick={() => setShowAddSectorForm((v) => !v)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-black hover:border-cyan-400/40 text-xs text-neutral-200 transition cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Nuevo sector</span>
+                </button>
+                <button
+                  onClick={handleResetIctEngine}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-black hover:border-white/25 text-xs text-neutral-300 transition cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restaurar</span>
+                </button>
+                <button
+                  onClick={handleExportIctJson}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-950/30 hover:bg-cyan-500/20 text-xs text-cyan-300 transition cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Exportar JSON</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Optional Weight Editor Drawer */}
+            {showWeightEditor && (
+              <div className="p-5 rounded-xl bg-neutral-950 border border-white/10 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      Ponderación de las 8 Variables (Exponente Geométrico wᵢ)
+                    </h2>
+                    <p className="text-xs text-neutral-400">
+                      Si la suma difiere de 100%, el motor normaliza internamente y muestra el estado de validación.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleNormalizeWeights}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/30 hover:bg-emerald-500/20 text-xs text-emerald-300 transition cursor-pointer"
+                    >
+                      Normalizar a 100%
+                    </button>
+                    <button
+                      onClick={() => setWeights(CANONICAL_ICT_WEIGHTS)}
+                      className="px-3 py-1.5 rounded-lg border border-white/10 bg-black hover:border-white/25 text-xs text-neutral-300 transition cursor-pointer"
+                    >
+                      Pesos canónicos
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
+                  {ICT_VARIABLE_META.map((meta) => (
+                    <div key={meta.key} className="p-2.5 rounded-lg bg-black border border-white/10 space-y-1.5">
+                      <div className="font-mono text-cyan-400 font-semibold">{meta.code}</div>
+                      <div className="text-[11px] text-neutral-400 truncate">{meta.label}</div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round(weights[meta.key] * 100)}
+                        onChange={(e) => {
+                          const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                          setWeights((prev) => ({ ...prev, [meta.key]: pct / 100 }));
+                        }}
+                        className="w-full px-2 py-1 rounded bg-neutral-950 border border-white/10 font-mono text-white tabular-nums focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Optional Add Sector Form */}
+            {showAddSectorForm && (
+              <form
+                onSubmit={handleAddSector}
+                className="p-4 rounded-xl bg-neutral-950 border border-cyan-500/30 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+              >
+                <input
+                  type="text"
+                  value={newSectorName}
+                  onChange={(e) => setNewSectorName(e.target.value)}
+                  placeholder="Nombre del nuevo sector territorial (ej. Cuenca Altiplano Este)"
+                  className="flex-1 px-3 py-2 rounded-lg bg-black border border-white/10 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-cyan-400"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-cyan-950/60 border border-cyan-400/50 text-cyan-300 text-xs font-medium hover:bg-cyan-500/20 transition cursor-pointer"
+                  >
+                    Agregar sector
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSectorForm(false)}
+                    className="px-3 py-2 rounded-lg border border-white/10 text-xs text-neutral-400 hover:text-white transition cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Ranked Sector Cards */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {sectors.map((s) => {
-                const res = computeIct(s);
+              {rankedSectors.map((s) => {
+                const res = sectorEvaluations[s.id];
+                const activeScore =
+                  formulaMode === "GEOMETRICA" ? res.finalScoreGeometric : res.finalScoreLinear;
                 const selected = s.id === selectedSector.id;
                 return (
                   <button
@@ -357,175 +762,502 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
                     <div className="flex items-center justify-between text-xs font-mono">
                       <span className="text-cyan-400 font-semibold">{s.id}</span>
                       <span
-                        className={
-                          res.tier === "BLOCKED"
-                            ? "text-red-400 font-semibold"
+                        className={`tabular-nums font-semibold ${
+                          res.tier === "BLOCKED" || res.tier === "DISCARD"
+                            ? "text-red-400"
                             : res.tier === "PRIORITY"
-                            ? "text-emerald-400 font-semibold"
-                            : "text-amber-400 font-semibold"
-                        }
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                        }`}
                       >
-                        {res.tier === "BLOCKED" ? "BLOQUEADO" : `ICT ${res.score}`}
+                        {res.redBlocked ? "ICT 0 · BLOQ." : `ICT ${activeScore.toFixed(1)}`}
                       </span>
                     </div>
                     <div className="text-xs font-semibold text-white truncate">{s.name}</div>
-                    <div className="text-[11px] font-mono text-neutral-400">{res.effectiveState}</div>
+                    <div className="text-[11px] font-mono text-neutral-400 truncate">
+                      {res.effectiveState}
+                    </div>
+                    <div className="text-[11px] font-mono text-neutral-500 flex items-center justify-between pt-1 border-t border-white/5 tabular-nums">
+                      <span>Geom {res.finalScoreGeometric.toFixed(1)}</span>
+                      <span>Lin {res.finalScoreLinear.toFixed(1)}</span>
+                      <span>Δ {res.convergenceDelta.toFixed(1)}</span>
+                    </div>
                   </button>
                 );
               })}
             </div>
 
-            {/* Interactive 8-Variable Evaluator + 3-Layer Exclusion */}
+            {/* Interactive 8-Variable Engine + Live Result & Radar */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-7 p-6 rounded-xl bg-neutral-950 border border-white/10 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-                  <div>
+              {/* Left 7 cols: 8 Variables + Formula Summary */}
+              <div className="lg:col-span-7 p-6 rounded-xl bg-neutral-950 border border-white/10 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-4">
+                  <div className="space-y-1">
                     <h2 className="text-base font-semibold text-white">
-                      Evaluador ICT · {selectedSector.name}
+                      Evaluador Geométrico ICT · {selectedSector.name}
                     </h2>
                     <p className="text-xs font-mono text-neutral-400">
-                      ICT = 20% GEO + 15% GPF + 15% HYD + 10% TEC + 15% REG + 10% ENV + 10% MKT + 5% INF
+                      ICT = (∏ xᵢ^wᵢ) × (1 − penalización_amarilla/100) · Capa Roja ⇒ ICT = 0
                     </p>
                   </div>
                   <div className="text-right font-mono">
                     <div
                       className={`text-2xl font-bold tabular-nums ${
-                        selectedIct.tier === "BLOCKED"
+                        selectedIct.tier === "BLOCKED" || selectedIct.tier === "DISCARD"
                           ? "text-red-400"
-                          : selectedIct.score >= 80
+                          : selectedIct.tier === "PRIORITY"
                           ? "text-emerald-400"
                           : "text-amber-400"
                       }`}
                     >
-                      {selectedIct.tier === "BLOCKED" ? "BLOQUEADO" : `${selectedIct.score} / 100`}
+                      {selectedIct.redBlocked
+                        ? "0.00 · BLOQUEADO"
+                        : `${(formulaMode === "GEOMETRICA"
+                            ? selectedIct.finalScoreGeometric
+                            : selectedIct.finalScoreLinear
+                          ).toFixed(2)} / 100`}
                     </div>
                     <div className="text-[11px] text-neutral-400">{selectedIct.effectiveState}</div>
                   </div>
                 </div>
 
-                {/* 8 Sliders */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  {(
-                    [
-                      { key: "geo", label: "GEO · Geología (20%)" },
-                      { key: "gpf", label: "GPF · Geofísica (15%)" },
-                      { key: "hyd", label: "HYD · Hidrología (15%)" },
-                      { key: "tec", label: "TEC · Tectónica (10%)" },
-                      { key: "reg", label: "REG · Regulación (15%)" },
-                      { key: "env", label: "ENV · Ambiental (10%)" },
-                      { key: "mkt", label: "MKT · Mercado (10%)" },
-                      { key: "inf", label: "INF · Infraestructura (5%)" },
-                    ] as const
-                  ).map((item) => (
-                    <div key={item.key} className="p-3 rounded-lg bg-black border border-white/10 space-y-1.5">
-                      <div className="flex items-center justify-between font-mono">
-                        <span className="text-neutral-300">{item.label}</span>
-                        <span className="text-cyan-300 font-semibold tabular-nums">
-                          {selectedSector[item.key]}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={selectedSector[item.key]}
-                        onChange={(e) =>
-                          updateSelectedSectorField({ [item.key]: Number(e.target.value) } as Partial<SectorCandidate>)
-                        }
-                        className="w-full accent-cyan-400 cursor-pointer"
-                      />
+                {/* Metric Comparison Row */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
+                  <div className="p-3 rounded-lg bg-black border border-white/10 space-y-0.5">
+                    <div className="text-neutral-500">Geométrico base</div>
+                    <div className="text-base font-semibold text-cyan-300 tabular-nums">
+                      {selectedIct.geometricRaw.toFixed(2)}
                     </div>
-                  ))}
+                  </div>
+                  <div className="p-3 rounded-lg bg-black border border-white/10 space-y-0.5">
+                    <div className="text-neutral-500">Lineal ref.</div>
+                    <div className="text-base font-semibold text-neutral-200 tabular-nums">
+                      {selectedIct.linearRaw.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-black border border-white/10 space-y-0.5">
+                    <div className="text-neutral-500">Dispersión (Δ)</div>
+                    <div className="text-base font-semibold text-amber-300 tabular-nums">
+                      {selectedIct.convergenceDelta.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-black border border-white/10 space-y-0.5">
+                    <div className="text-neutral-500">Factor Amarillo</div>
+                    <div className="text-base font-semibold text-white tabular-nums">
+                      ×{selectedIct.yellowMultiplier.toFixed(2)}
+                    </div>
+                  </div>
                 </div>
 
-                {/* Capa Roja / Capa Amarilla Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <button
-                    onClick={() => {
-                      playResonanceTone(!selectedSector.redLayerBlocked ? 220 : 720, 180);
-                      updateSelectedSectorField({ redLayerBlocked: !selectedSector.redLayerBlocked });
-                    }}
-                    className={`p-3.5 rounded-xl border text-left transition cursor-pointer space-y-1 ${
-                      selectedSector.redLayerBlocked
-                        ? "bg-red-950/35 border-red-500/60 text-red-200"
-                        : "bg-black border-white/10 text-neutral-300 hover:border-red-500/40"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs font-mono font-semibold">
-                      <span>CAPA ROJA (Exclusión Absoluta)</span>
-                      <span>{selectedSector.redLayerBlocked ? "ACTIVA" : "DESPEJADA"}</span>
-                    </div>
-                    <p className="text-[11px] text-neutral-400">
-                      Parques Nacionales, Humedales, Reservas o ASPA/ASMA -&gt; ICT = BLOQUEADO sin excepción
-                    </p>
-                  </button>
+                {/* 8 Variable Sliders */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {ICT_VARIABLE_META.map((meta) => {
+                    const weightPct = (
+                      (weights[meta.key] / (selectedIct.weightsSum || 1)) *
+                      100
+                    ).toFixed(0);
+                    const value = selectedSector[meta.key];
+                    const term = selectedIct.termBreakdown.find((t) => t.key === meta.key);
+                    return (
+                      <div
+                        key={meta.key}
+                        className="p-3 rounded-lg bg-black border border-white/10 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between font-mono">
+                          <span className="text-neutral-200">
+                            {meta.code} · {meta.label} ({weightPct}%)
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              value === 0 ? "text-red-400" : "text-cyan-300"
+                            }`}
+                          >
+                            {value}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={value}
+                          onChange={(e) =>
+                            updateSelectedSectorField({
+                              [meta.key]: Number(e.target.value),
+                            } as Partial<SectorCandidate>)
+                          }
+                          className="w-full accent-cyan-400 cursor-pointer"
+                        />
+                        <div className="flex items-center justify-between text-[11px] font-mono text-neutral-500 tabular-nums">
+                          <span>{meta.domain}</span>
+                          <span>x^w = {term?.geometricFactor.toFixed(3)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
 
-                  <div className="p-3.5 rounded-xl border bg-black border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="text-amber-300 font-semibold">CAPA AMARILLA (Penalización)</span>
-                      <span className="text-amber-400 tabular-nums">-{selectedSector.yellowPenaltyPts} pts</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={35}
-                      value={selectedSector.yellowPenaltyPts}
-                      onChange={(e) =>
-                        updateSelectedSectorField({ yellowPenaltyPts: Number(e.target.value) })
-                      }
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                    <p className="text-[11px] text-neutral-400">
-                      Territorios indígenas, corredores biológicos o protección hídrica
-                    </p>
+                {/* Verdict & Expanded Formula */}
+                <div
+                  className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
+                    selectedIct.redBlocked || selectedIct.zeroPillars.length > 0
+                      ? "bg-red-950/25 border-red-500/40 text-red-200"
+                      : selectedIct.yellowPenaltyTotal > 0
+                      ? "bg-amber-950/20 border-amber-500/30 text-amber-100"
+                      : "bg-emerald-950/20 border-emerald-500/30 text-emerald-100"
+                  }`}
+                >
+                  <div className="font-medium flex items-center gap-2">
+                    {selectedIct.redBlocked || selectedIct.zeroPillars.length > 0 ? (
+                      <Ban className="w-4 h-4 text-red-400 shrink-0" />
+                    ) : selectedIct.yellowPenaltyTotal > 0 ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                    <span>{selectedIct.exclusionSummary}</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-neutral-300 break-all">
+                    {selectedIct.formulaExpression}
                   </div>
                 </div>
               </div>
 
-              {/* Right Radar Chart + Capa Verde / Decision Rule */}
-              <div className="lg:col-span-5 p-6 rounded-xl bg-neutral-950 border border-white/10 flex flex-col justify-between space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-white">Perfil de Convergencia de 8 Pilares</h3>
-                  <p className="text-xs text-neutral-400">
-                    Descarta automáticamente sectores con fallo legal o ambiental aunque la anomalía mineral sea alta
-                  </p>
+              {/* Right 5 cols: Radar + Comparison Chart */}
+              <div className="lg:col-span-5 flex flex-col gap-6">
+                <div className="p-6 rounded-xl bg-neutral-950 border border-white/10 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Perfil de Convergencia de 8 Pilares
+                    </h3>
+                    <p className="text-xs text-neutral-400">
+                      La media geométrica penaliza asimetrías: un solo pilar crítico bajo reduce todo el índice.
+                    </p>
+                  </div>
+
+                  <div className="h-[250px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <RadarChart
+                        data={ICT_VARIABLE_META.map((m) => ({
+                          pillar: m.code,
+                          value: selectedSector[m.key],
+                        }))}
+                      >
+                        <PolarGrid stroke="#262626" />
+                        <PolarAngleAxis dataKey="pillar" stroke="#a3a3a3" fontSize={11} />
+                        <Radar
+                          name={selectedSector.id}
+                          dataKey="value"
+                          stroke={
+                            selectedIct.tier === "BLOCKED" || selectedIct.tier === "DISCARD"
+                              ? "#ef4444"
+                              : "#22d3ee"
+                          }
+                          fill={
+                            selectedIct.tier === "BLOCKED" || selectedIct.tier === "DISCARD"
+                              ? "#ef4444"
+                              : "#22d3ee"
+                          }
+                          fillOpacity={0.22}
+                        />
+                      </RadarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
 
-                <div className="h-[290px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart
-                      data={[
-                        { pillar: "GEO", value: selectedSector.geo },
-                        { pillar: "GPF", value: selectedSector.gpf },
-                        { pillar: "HYD", value: selectedSector.hyd },
-                        { pillar: "TEC", value: selectedSector.tec },
-                        { pillar: "REG", value: selectedSector.reg },
-                        { pillar: "ENV", value: selectedSector.env },
-                        { pillar: "MKT", value: selectedSector.mkt },
-                        { pillar: "INF", value: selectedSector.inf },
-                      ]}
-                    >
-                      <PolarGrid stroke="#262626" />
-                      <PolarAngleAxis dataKey="pillar" stroke="#a3a3a3" fontSize={11} />
-                      <Radar
-                        name={selectedSector.id}
-                        dataKey="value"
-                        stroke={selectedIct.tier === "BLOCKED" ? "#ef4444" : "#22d3ee"}
-                        fill={selectedIct.tier === "BLOCKED" ? "#ef4444" : "#22d3ee"}
-                        fillOpacity={0.22}
-                      />
-                    </RadarChart>
-                  </ResponsiveContainer>
-                </div>
+                <div className="p-6 rounded-xl bg-neutral-950 border border-white/10 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Comparativa Geométrica vs. Lineal
+                    </h3>
+                    <p className="text-xs text-neutral-400">
+                      Efecto de exclusión de Capa Roja y atenuación de Capa Amarilla por sector
+                    </p>
+                  </div>
 
-                <div className="p-4 rounded-xl bg-black border border-white/10 space-y-2 text-xs">
-                  <div className="font-mono text-emerald-400 font-semibold">CAPA VERDE · Potencial Territorial</div>
-                  <div className="text-white font-medium">{selectedSector.targetMineral}</div>
-                  <p className="text-neutral-400 leading-relaxed">
-                    El activo no afirma &ldquo;existe una mina&rdquo;, sino convergencia simultánea de indicadores geológicos, legales, ambientales, hídricos e infraestructura.
-                  </p>
+                  <div className="h-[220px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={rankedSectors.map((s) => ({
+                          id: s.id,
+                          Geometrica: sectorEvaluations[s.id].finalScoreGeometric,
+                          Lineal: sectorEvaluations[s.id].finalScoreLinear,
+                        }))}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#262626" />
+                        <XAxis dataKey="id" stroke="#a3a3a3" fontSize={11} />
+                        <YAxis domain={[0, 100]} stroke="#a3a3a3" fontSize={11} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: "#0a0a0a",
+                            border: "1px solid rgba(255,255,255,0.15)",
+                            fontSize: "12px",
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: "11px" }} />
+                        <Bar dataKey="Geometrica" name="ICT Geométrico" fill="#22d3ee" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="Lineal" name="Lineal Ref." fill="#525252" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
               </div>
+            </div>
+
+            {/* Three Exclusion Layer Validation Matrix (Red / Yellow / Green) */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* Red Layer */}
+              <div className="p-5 rounded-xl bg-neutral-950 border border-red-500/25 space-y-3">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <h3 className="text-sm font-semibold text-red-400">
+                    Capa Roja · Exclusión Absoluta
+                  </h3>
+                  <span className="text-xs font-mono text-red-300">
+                    {selectedIct.redBlocked ? `${selectedIct.redActiveReasons.length} ACTIVA(S)` : "DESPEJADA"}
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-400">
+                  Cualquier coincidencia fija ICT = 0 sin excepción y bloquea la exploración.
+                </p>
+                <div className="space-y-2">
+                  {(Object.keys(RED_LAYER_RULES) as RedLayerKey[]).map((key) => {
+                    const active = selectedSector.redFlags[key];
+                    const rule = RED_LAYER_RULES[key];
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => toggleRedFlag(key)}
+                        className={`w-full p-2.5 rounded-lg border text-left transition cursor-pointer flex items-start justify-between gap-2 ${
+                          active
+                            ? "bg-red-950/35 border-red-500/50 text-red-200"
+                            : "bg-black border-white/10 text-neutral-300 hover:border-red-500/30"
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium">{rule.label}</div>
+                          <div className="text-[11px] text-neutral-400">{rule.detail}</div>
+                        </div>
+                        <span className="text-[11px] font-mono shrink-0">
+                          {active ? "BLOQ" : "NO"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Yellow Layer */}
+              <div className="p-5 rounded-xl bg-neutral-950 border border-amber-500/25 space-y-3">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <h3 className="text-sm font-semibold text-amber-300">
+                    Capa Amarilla · Restricción Relativa
+                  </h3>
+                  <span className="text-xs font-mono text-amber-300 tabular-nums">
+                    −{selectedIct.yellowPenaltyTotal}% (×{selectedIct.yellowMultiplier.toFixed(2)})
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-400">
+                  No bloquea; atenúa multiplicativamente la convergencia según riesgo social o hídrico.
+                </p>
+                <div className="space-y-2">
+                  {(Object.keys(YELLOW_LAYER_RULES) as YellowLayerKey[]).map((key) => {
+                    const active = selectedSector.yellowFlags[key];
+                    const rule = YELLOW_LAYER_RULES[key];
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => toggleYellowFlag(key)}
+                        className={`w-full p-2.5 rounded-lg border text-left transition cursor-pointer flex items-start justify-between gap-2 ${
+                          active
+                            ? "bg-amber-950/30 border-amber-500/50 text-amber-100"
+                            : "bg-black border-white/10 text-neutral-300 hover:border-amber-500/30"
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium">{rule.label}</div>
+                          <div className="text-[11px] text-neutral-400">{rule.detail}</div>
+                        </div>
+                        <span className="text-[11px] font-mono shrink-0 tabular-nums">
+                          {active ? `−${rule.penaltyPts}%` : "0%"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="p-2.5 rounded-lg bg-black border border-white/10 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-neutral-400">Ajuste adicional manual</span>
+                    <span className="text-amber-300 tabular-nums">
+                      −{selectedSector.yellowCustomPenalty}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    value={selectedSector.yellowCustomPenalty}
+                    onChange={(e) =>
+                      updateSelectedSectorField({ yellowCustomPenalty: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-400 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Green Layer */}
+              <div className="p-5 rounded-xl bg-neutral-950 border border-emerald-500/25 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                    <h3 className="text-sm font-semibold text-emerald-400">
+                      Capa Verde · Potencial Territorial
+                    </h3>
+                    <span className="text-xs font-mono text-emerald-300 tabular-nums">
+                      {selectedSector.greenResources.length}/6 recursos
+                    </span>
+                  </div>
+                  <p className="text-xs text-neutral-400">
+                    Registra objetivos estratégicos. Nunca invalida un bloqueo de Capa Roja ni un pilar en 0.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(Object.keys(GREEN_RESOURCE_LABELS) as GreenResourceKey[]).map((key) => {
+                      const active = selectedSector.greenResources.includes(key);
+                      return (
+                        <button
+                          key={key}
+                          onClick={() => toggleGreenResource(key)}
+                          className={`p-2.5 rounded-lg border text-left text-xs font-medium transition cursor-pointer ${
+                            active
+                              ? "bg-emerald-950/30 border-emerald-500/50 text-emerald-200"
+                              : "bg-black border-white/10 text-neutral-400 hover:text-white"
+                          }`}
+                        >
+                          {active ? "✓ " : "○ "}
+                          {GREEN_RESOURCE_LABELS[key]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-black border border-white/10 text-xs space-y-1">
+                  <div className="font-mono text-neutral-400">Validación de Capa Verde</div>
+                  <div
+                    className={`font-medium ${
+                      selectedIct.greenValidated ? "text-emerald-400" : "text-amber-300"
+                    }`}
+                  >
+                    {selectedIct.redBlocked
+                      ? "Inhabilitada por Capa Roja activa"
+                      : selectedIct.zeroPillars.length > 0
+                      ? "Inhabilitada por pilar crítico en 0"
+                      : selectedIct.greenActiveResources.length === 0
+                      ? "Seleccione al menos un recurso estratégico"
+                      : `Habilitada · ${selectedIct.greenActiveResources.join(", ")}`}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Step-by-Step Term Breakdown & SHA-256 Evaluation Audit */}
+            <div className="p-6 rounded-xl bg-neutral-950 border border-white/10 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div>
+                  <h3 className="text-base font-semibold text-white">
+                    Desglose Matemático por Variable &amp; Registro SHA-256
+                  </h3>
+                  <p className="text-xs text-neutral-400">
+                    Verifica cada término xᵢ^wᵢ del producto geométrico y sella una instantánea auditable con Web Crypto SHA-256
+                  </p>
+                </div>
+                <button
+                  onClick={handleRecordAuditSnapshot}
+                  disabled={isHashing}
+                  className="px-4 py-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 hover:bg-emerald-500/20 text-emerald-300 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                >
+                  {isHashing ? "Calculando SHA-256..." : "Registrar evaluación"}
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-neutral-400 font-mono">
+                      <th className="py-2 pr-3">Variable</th>
+                      <th className="py-2 pr-3">Valor (xᵢ)</th>
+                      <th className="py-2 pr-3">Peso norm. (wᵢ)</th>
+                      <th className="py-2 pr-3">Factor geom. (xᵢ^wᵢ)</th>
+                      <th className="py-2">Aporte lineal (wᵢ·xᵢ)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                    {selectedIct.termBreakdown.map((term) => (
+                      <tr key={term.key}>
+                        <td className="py-2.5 pr-3 text-white">
+                          <span className="text-cyan-400 font-semibold">{term.code}</span>{" "}
+                          <span className="font-sans text-neutral-300">{term.label}</span>
+                        </td>
+                        <td
+                          className={`py-2.5 pr-3 ${
+                            term.value === 0 ? "text-red-400 font-semibold" : "text-neutral-200"
+                          }`}
+                        >
+                          {term.value.toFixed(0)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-neutral-300">
+                          {(term.normalizedWeight * 100).toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 pr-3 text-cyan-300">
+                          {term.geometricFactor.toFixed(4)}
+                        </td>
+                        <td className="py-2.5 text-neutral-400">
+                          {term.linearContribution.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {auditSnapshots.length > 0 && (
+                <div className="pt-3 border-t border-white/10 space-y-2">
+                  <div className="text-xs font-mono text-neutral-400">
+                    Instantáneas registradas en esta sesión ({auditSnapshots.length})
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 text-neutral-500 font-mono">
+                          <th className="py-2 pr-3">ID</th>
+                          <th className="py-2 pr-3">Sector</th>
+                          <th className="py-2 pr-3">Geom / Lin</th>
+                          <th className="py-2 pr-3">Estado</th>
+                          <th className="py-2">Hash SHA-256 (Web Crypto)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                        {auditSnapshots.map((snap) => (
+                          <tr key={snap.id}>
+                            <td className="py-2 pr-3 text-cyan-400">{snap.id}</td>
+                            <td className="py-2 pr-3 text-white">{snap.sectorId}</td>
+                            <td className="py-2 pr-3 text-neutral-200">
+                              {snap.ictGeometric.toFixed(2)} / {snap.ictLinear.toFixed(2)}
+                            </td>
+                            <td
+                              className={`py-2 pr-3 ${
+                                snap.redBlocked ? "text-red-400" : "text-emerald-400"
+                              }`}
+                            >
+                              {snap.tier}
+                            </td>
+                            <td className="py-2 text-neutral-400">
+                              {snap.sha256.slice(0, 24)}…
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
