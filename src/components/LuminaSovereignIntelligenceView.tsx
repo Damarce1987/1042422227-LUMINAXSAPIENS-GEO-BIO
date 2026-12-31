@@ -28,6 +28,10 @@ import {
 import { playResonanceTone } from "../utils/audio";
 import {
   CANONICAL_ICT_WEIGHTS,
+  DISTORTION_SOURCE_RULES,
+  DistortionSourceKey,
+  FREQUENCY_BAND_META,
+  FrequencyBandKey,
   GREEN_RESOURCE_LABELS,
   GreenResourceKey,
   ICT_VARIABLE_META,
@@ -37,11 +41,14 @@ import {
   RED_LAYER_RULES,
   RedLayerFlags,
   RedLayerKey,
+  SignalClarityInput,
+  SignalClarityResult,
   YELLOW_LAYER_RULES,
   YellowLayerFlags,
   YellowLayerKey,
   computeSha256Hex,
   evaluateIct,
+  evaluateSignalClarity,
 } from "../utils/ictEngine";
 
 type SovereignSubTab = "MOTOR_ICT" | "TECTONICO_EREM" | "MODELO_FINANCIERO_SFM";
@@ -61,6 +68,7 @@ interface SectorCandidate {
   yellowFlags: YellowLayerFlags;
   yellowCustomPenalty: number;
   greenResources: GreenResourceKey[];
+  signalClarity: SignalClarityInput;
   targetMineral: string;
   signalsCount: number;
 }
@@ -105,6 +113,18 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     },
     yellowCustomPenalty: 0,
     greenResources: ["litio", "ree", "agua"],
+    signalClarity: {
+      frequencyBand: "LF_10HZ_10KHZ",
+      energySnrDb: 28,
+      channelIsolationPct: 94,
+      distortionSources: {
+        ruido_em_urbano: false,
+        sobrecarga_conductiva: false,
+        microsismo_ambiental: false,
+        interferencia_canal: false,
+        residuo_sandbox: false,
+      },
+    },
     targetMineral: "Litio + Tierras Raras + Acuífero Profundo",
     signalsCount: 4,
   },
@@ -133,6 +153,18 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     },
     yellowCustomPenalty: 0,
     greenResources: ["cobre", "litio"],
+    signalClarity: {
+      frequencyBand: "ULF_0.1_10HZ",
+      energySnrDb: 19,
+      channelIsolationPct: 78,
+      distortionSources: {
+        ruido_em_urbano: false,
+        sobrecarga_conductiva: false,
+        microsismo_ambiental: true,
+        interferencia_canal: false,
+        residuo_sandbox: false,
+      },
+    },
     targetMineral: "Cobre / Litio (Objetivo Descartado)",
     signalsCount: 3,
   },
@@ -161,6 +193,18 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     },
     yellowCustomPenalty: 0,
     greenResources: ["litio", "agua"],
+    signalClarity: {
+      frequencyBand: "LF_10HZ_10KHZ",
+      energySnrDb: 22,
+      channelIsolationPct: 86,
+      distortionSources: {
+        ruido_em_urbano: false,
+        sobrecarga_conductiva: true,
+        microsismo_ambiental: false,
+        interferencia_canal: false,
+        residuo_sandbox: false,
+      },
+    },
     targetMineral: "Salmuera de Litio + Potasio",
     signalsCount: 4,
   },
@@ -189,6 +233,18 @@ const INITIAL_SECTORS: SectorCandidate[] = [
     },
     yellowCustomPenalty: 2,
     greenResources: ["litio", "ree", "niquel"],
+    signalClarity: {
+      frequencyBand: "RF_10KHZ_100MHZ",
+      energySnrDb: 15,
+      channelIsolationPct: 68,
+      distortionSources: {
+        ruido_em_urbano: true,
+        sobrecarga_conductiva: false,
+        microsismo_ambiental: false,
+        interferencia_canal: true,
+        residuo_sandbox: false,
+      },
+    },
     targetMineral: "Litio 87% · REE 76% · ICM 82",
     signalsCount: 4,
   },
@@ -228,6 +284,7 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
   const [weights, setWeights] = useState<IctWeights>(CANONICAL_ICT_WEIGHTS);
   const [showWeightEditor, setShowWeightEditor] = useState<boolean>(false);
   const [formulaMode, setFormulaMode] = useState<"GEOMETRICA" | "LINEAL">("GEOMETRICA");
+  const [applyClarityToIct, setApplyClarityToIct] = useState<boolean>(true);
   const [auditSnapshots, setAuditSnapshots] = useState<IctAuditSnapshot[]>([]);
   const [showAddSectorForm, setShowAddSectorForm] = useState<boolean>(false);
   const [newSectorName, setNewSectorName] = useState<string>("");
@@ -254,13 +311,25 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
   const [iveInputs, setIveInputs] = useState({ pg: 85, fm: 85, fa: 70, fr: 30 });
   const [ihsScore, setIhsScore] = useState<number>(81);
 
+  const sectorClarityMap = useMemo(() => {
+    const map: Record<string, SignalClarityResult> = {};
+    sectors.forEach((s) => {
+      map[s.id] = evaluateSignalClarity(s.signalClarity);
+    });
+    return map;
+  }, [sectors]);
+
   const sectorEvaluations = useMemo(() => {
     const map: Record<string, IctEvaluationResult> = {};
     sectors.forEach((s) => {
+      const clarity = sectorClarityMap[s.id];
+      const effectiveGpf = applyClarityToIct
+        ? Math.round(s.gpf * (0.4 + 0.6 * clarity.signalFactor))
+        : s.gpf;
       map[s.id] = evaluateIct(
         {
           geo: s.geo,
-          gpf: s.gpf,
+          gpf: effectiveGpf,
           hyd: s.hyd,
           tec: s.tec,
           reg: s.reg,
@@ -276,7 +345,7 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
       );
     });
     return map;
-  }, [sectors, weights]);
+  }, [sectors, weights, sectorClarityMap, applyClarityToIct]);
 
   const rankedSectors = useMemo(() => {
     return [...sectors].sort((a, b) => {
@@ -294,19 +363,36 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
   );
 
   const selectedIct = sectorEvaluations[selectedSector.id];
+  const selectedClarity = sectorClarityMap[selectedSector.id];
 
   const negativeSpaceStats = useMemo(() => {
-    const blockedCount = sectors.filter((s) => sectorEvaluations[s.id].redBlocked).length;
-    const priorityCount = sectors.filter((s) => sectorEvaluations[s.id].tier === "PRIORITY").length;
-    const discardCount = sectors.filter((s) => sectorEvaluations[s.id].tier === "DISCARD").length;
+    const hardNoDrill = sectors.filter((s) => sectorEvaluations[s.id].redBlocked);
+    const holdNoDrill = sectors.filter(
+      (s) =>
+        !sectorEvaluations[s.id].redBlocked &&
+        (sectorClarityMap[s.id].noDrillBecauseSignal ||
+          sectorEvaluations[s.id].tier === "DISCARD")
+    );
+    const viable = sectors.filter(
+      (s) =>
+        !sectorEvaluations[s.id].redBlocked &&
+        !sectorClarityMap[s.id].noDrillBecauseSignal &&
+        sectorEvaluations[s.id].tier !== "DISCARD"
+    );
+    const blockedCount = hardNoDrill.length;
+    const priorityCount = viable.filter((s) => sectorEvaluations[s.id].tier === "PRIORITY").length;
+    const discardCount = holdNoDrill.length;
     return {
       total: sectors.length,
+      hardNoDrill,
+      holdNoDrill,
+      viable,
       blockedCount,
       priorityCount,
       discardCount,
       excludedPct: Math.round(((blockedCount + discardCount) / Math.max(1, sectors.length)) * 100),
     };
-  }, [sectors, sectorEvaluations]);
+  }, [sectors, sectorEvaluations, sectorClarityMap]);
 
   const updateSelectedSectorField = (patch: Partial<SectorCandidate>) => {
     setSectors((prev) =>
@@ -336,6 +422,38 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
       ? selectedSector.greenResources.filter((r) => r !== key)
       : [...selectedSector.greenResources, key];
     updateSelectedSectorField({ greenResources: next });
+  };
+
+  const updateSignalClarity = (patch: Partial<SignalClarityInput>) => {
+    updateSelectedSectorField({
+      signalClarity: { ...selectedSector.signalClarity, ...patch },
+    });
+  };
+
+  const toggleDistortionSource = (key: DistortionSourceKey) => {
+    const nextVal = !selectedSector.signalClarity.distortionSources[key];
+    playResonanceTone(nextVal ? 280 : 720, 140);
+    updateSignalClarity({
+      distortionSources: {
+        ...selectedSector.signalClarity.distortionSources,
+        [key]: nextVal,
+      },
+    });
+  };
+
+  const handlePurgeDistortions = () => {
+    playResonanceTone(860, 180);
+    updateSignalClarity({
+      energySnrDb: Math.max(selectedSector.signalClarity.energySnrDb, 28),
+      channelIsolationPct: Math.max(selectedSector.signalClarity.channelIsolationPct, 92),
+      distortionSources: {
+        ruido_em_urbano: false,
+        sobrecarga_conductiva: false,
+        microsismo_ambiental: false,
+        interferencia_canal: false,
+        residuo_sandbox: false,
+      },
+    });
   };
 
   const handleNormalizeWeights = () => {
@@ -389,6 +507,18 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
       },
       yellowCustomPenalty: 0,
       greenResources: ["litio"],
+      signalClarity: {
+        frequencyBand: "LF_10HZ_10KHZ",
+        energySnrDb: 24,
+        channelIsolationPct: 88,
+        distortionSources: {
+          ruido_em_urbano: false,
+          sobrecarga_conductiva: false,
+          microsismo_ambiental: false,
+          interferencia_canal: false,
+          residuo_sandbox: false,
+        },
+      },
       targetMineral: "Evaluación territorial preliminar",
       signalsCount: 2,
     };
@@ -407,6 +537,8 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
         timestampIso,
         sector: selectedSector,
         weights,
+        applyClarityToIct,
+        signalClarity: selectedClarity,
         result: selectedIct,
       };
       const sha256 = await computeSha256Hex(payload);
@@ -418,7 +550,9 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
         formulaMode,
         ictGeometric: selectedIct.finalScoreGeometric,
         ictLinear: selectedIct.finalScoreLinear,
-        tier: selectedIct.effectiveState,
+        tier: selectedClarity.noDrillBecauseSignal && !selectedIct.redBlocked
+          ? "NO PERFORAR · SEÑAL DISTORSIONADA"
+          : selectedIct.effectiveState,
         redBlocked: selectedIct.redBlocked,
         yellowPenaltyTotal: selectedIct.yellowPenaltyTotal,
         sha256,
@@ -436,8 +570,10 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
       formula: "ICT_geom = prod(x_i ^ w_i) * (1 - yellow_penalty/100); 0 if any Red Layer active",
       weights,
       formulaMode,
+      applyClarityToIct,
       evaluations: sectors.map((s) => ({
         sector: s,
+        signalClarity: sectorClarityMap[s.id],
         evaluation: sectorEvaluations[s.id],
       })),
       auditSnapshots,
@@ -588,6 +724,84 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
         {/* ========================================================================= */}
         {subTab === "MOTOR_ICT" && (
           <section className="space-y-6">
+            {/* Executive Answer: ¿Dónde NO perforar? */}
+            <div className="p-5 rounded-xl bg-neutral-950 border border-white/10 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    Respuesta directa: ¿Dónde NO perforar?
+                  </h2>
+                  <p className="text-xs text-neutral-400">
+                    Combina la exclusión por Capas Roja/Amarilla/Verde, la fórmula geométrica ICT y la claridad de señal (frecuencia, energía SNR, aislamiento de canales y entornos).
+                  </p>
+                </div>
+                <button
+                  onClick={() => setApplyClarityToIct((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                    applyClarityToIct
+                      ? "bg-cyan-950/60 border-cyan-400/50 text-cyan-300"
+                      : "bg-black border-white/10 text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Filtro de claridad en GPF: {applyClarityToIct ? "Activo" : "Solo lectura"}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div className="p-4 rounded-lg bg-red-950/20 border border-red-500/30 space-y-1.5">
+                  <div className="font-mono font-semibold text-red-400">
+                    NO PERFORAR · Capa Roja ({negativeSpaceStats.hardNoDrill.length})
+                  </div>
+                  {negativeSpaceStats.hardNoDrill.length === 0 ? (
+                    <p className="text-neutral-400">Sin exclusiones absolutas activas.</p>
+                  ) : (
+                    negativeSpaceStats.hardNoDrill.map((s) => (
+                      <div key={s.id} className="text-neutral-200">
+                        <span className="font-mono text-red-300">{s.id}</span> · {sectorEvaluations[s.id].redActiveReasons.join(", ")}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="p-4 rounded-lg bg-amber-950/20 border border-amber-500/30 space-y-1.5">
+                  <div className="font-mono font-semibold text-amber-300">
+                    NO PERFORAR AÚN · Señal o Convergencia ({negativeSpaceStats.holdNoDrill.length})
+                  </div>
+                  {negativeSpaceStats.holdNoDrill.length === 0 ? (
+                    <p className="text-neutral-400">Sin retenidos por distorsión o bajo puntaje.</p>
+                  ) : (
+                    negativeSpaceStats.holdNoDrill.map((s) => (
+                      <div key={s.id} className="text-neutral-200">
+                        <span className="font-mono text-amber-300">{s.id}</span> ·{" "}
+                        {sectorClarityMap[s.id].noDrillBecauseSignal
+                          ? `Señal distorsionada (${sectorClarityMap[s.id].clarityScore}/100)`
+                          : sectorEvaluations[s.id].effectiveState}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="p-4 rounded-lg bg-emerald-950/20 border border-emerald-500/30 space-y-1.5">
+                  <div className="font-mono font-semibold text-emerald-400">
+                    VIABLE PARA VALIDACIÓN ({negativeSpaceStats.viable.length})
+                  </div>
+                  {negativeSpaceStats.viable.length === 0 ? (
+                    <p className="text-neutral-400">Ningún sector supera todos los filtros actualmente.</p>
+                  ) : (
+                    negativeSpaceStats.viable.map((s) => (
+                      <div key={s.id} className="text-neutral-200">
+                        <span className="font-mono text-emerald-300">{s.id}</span> · ICT{" "}
+                        <span className="tabular-nums font-mono">
+                          {sectorEvaluations[s.id].finalScoreGeometric.toFixed(1)}
+                        </span>{" "}
+                        · Señal {sectorClarityMap[s.id].clarityStatus}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Engine Toolbar: Mode Switch, Weight Validator & Actions */}
             <div className="p-4 rounded-xl bg-neutral-950 border border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-3">
@@ -775,11 +989,13 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
                     </div>
                     <div className="text-xs font-semibold text-white truncate">{s.name}</div>
                     <div className="text-[11px] font-mono text-neutral-400 truncate">
-                      {res.effectiveState}
+                      {sectorClarityMap[s.id].noDrillBecauseSignal && !res.redBlocked
+                        ? "RETENIDO · SEÑAL DISTORSIONADA"
+                        : res.effectiveState}
                     </div>
                     <div className="text-[11px] font-mono text-neutral-500 flex items-center justify-between pt-1 border-t border-white/5 tabular-nums">
                       <span>Geom {res.finalScoreGeometric.toFixed(1)}</span>
-                      <span>Lin {res.finalScoreLinear.toFixed(1)}</span>
+                      <span>Clar. {sectorClarityMap[s.id].clarityScore}</span>
                       <span>Δ {res.convergenceDelta.toFixed(1)}</span>
                     </div>
                   </button>
@@ -1154,6 +1370,260 @@ export const LuminaSovereignIntelligenceView: React.FC = () => {
                       : `Habilitada · ${selectedIct.greenActiveResources.join(", ")}`}
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Interactive Signal Clarity & Distortion Guard Panel */}
+            <div
+              className={`p-6 rounded-xl bg-neutral-950 border space-y-5 ${
+                selectedClarity.clarityStatus === "DISTORSIONADA"
+                  ? "border-red-500/35"
+                  : selectedClarity.clarityStatus === "ATENUADA"
+                  ? "border-amber-500/35"
+                  : "border-cyan-500/30"
+              }`}
+            >
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-semibold text-white">
+                      Control de Claridad de Señal · Frecuencias, Energía, Canales y Entornos
+                    </h3>
+                    <span className="text-xs font-mono text-neutral-400">
+                      [{selectedSector.id}]
+                    </span>
+                  </div>
+                  <p className="text-xs text-neutral-400">
+                    Aísla distorsiones electromagnéticas, conductivas, sísmicas o residuos de prueba antes de validar si corresponde perforar.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div className="text-right font-mono tabular-nums">
+                    <div
+                      className={`text-xs font-semibold ${
+                        selectedClarity.clarityStatus === "CLARA"
+                          ? "text-emerald-400"
+                          : selectedClarity.clarityStatus === "ATENUADA"
+                          ? "text-amber-300"
+                          : "text-red-400"
+                      }`}
+                    >
+                      SEÑAL {selectedClarity.clarityStatus}
+                    </div>
+                    <div className="text-sm text-white">
+                      {selectedClarity.clarityScore.toFixed(1)}{" "}
+                      <span className="text-xs text-neutral-500">/ 100</span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handlePurgeDistortions}
+                    className="px-3.5 py-2 rounded-lg border border-cyan-400/40 bg-cyan-950/35 hover:bg-cyan-500/20 text-cyan-200 text-xs font-medium transition cursor-pointer whitespace-nowrap"
+                  >
+                    Purgar distorsiones
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Verdict Callout */}
+              <div
+                className={`p-3.5 rounded-lg border text-xs flex flex-col md:flex-row md:items-center justify-between gap-2 ${
+                  selectedClarity.noDrillBecauseSignal
+                    ? "bg-red-950/25 border-red-500/40 text-red-200"
+                    : selectedClarity.clarityStatus === "ATENUADA"
+                    ? "bg-amber-950/20 border-amber-500/35 text-amber-100"
+                    : "bg-emerald-950/20 border-emerald-500/30 text-emerald-200"
+                }`}
+              >
+                <span className="font-medium">{selectedClarity.message}</span>
+                <span className="font-mono tabular-nums shrink-0 text-neutral-200">
+                  {applyClarityToIct ? (
+                    <>
+                      GPF {selectedSector.gpf} -&gt;{" "}
+                      <strong className="text-cyan-300">
+                        {Math.round(selectedSector.gpf * (0.4 + 0.6 * selectedClarity.signalFactor))}
+                      </strong>{" "}
+                      (×{selectedClarity.signalFactor.toFixed(2)})
+                    </>
+                  ) : (
+                    <>GPF sin ajuste ({selectedSector.gpf}) · modo solo lectura</>
+                  )}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Left: Frequency Band + Energy SNR + Channel Isolation */}
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono text-neutral-400">
+                      Banda de Frecuencia Operativa
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(Object.keys(FREQUENCY_BAND_META) as FrequencyBandKey[]).map((bandKey) => {
+                        const meta = FREQUENCY_BAND_META[bandKey];
+                        const active = selectedSector.signalClarity.frequencyBand === bandKey;
+                        return (
+                          <button
+                            key={bandKey}
+                            onClick={() => updateSignalClarity({ frequencyBand: bandKey })}
+                            className={`p-3 rounded-lg border text-left transition cursor-pointer space-y-1 ${
+                              active
+                                ? "bg-cyan-950/45 border-cyan-400/50 text-white"
+                                : "bg-black border-white/10 text-neutral-400 hover:border-white/25 hover:text-neutral-200"
+                            }`}
+                          >
+                            <div className="text-xs font-semibold">{meta.label}</div>
+                            <div className="text-[11px] font-mono text-cyan-300 tabular-nums">
+                              {meta.range}
+                            </div>
+                            <div className="text-[11px] text-neutral-400 leading-snug">
+                              {meta.focus}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Energy SNR Slider */}
+                  <div className="p-3.5 rounded-lg bg-black border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span className="text-neutral-300">Energía de Señal (SNR)</span>
+                      <span
+                        className={`tabular-nums font-semibold ${
+                          selectedSector.signalClarity.energySnrDb < 10
+                            ? "text-red-400"
+                            : selectedSector.signalClarity.energySnrDb < 20
+                            ? "text-amber-300"
+                            : "text-emerald-400"
+                        }`}
+                      >
+                        {selectedSector.signalClarity.energySnrDb.toFixed(0)} dB
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={45}
+                      step={1}
+                      value={selectedSector.signalClarity.energySnrDb}
+                      onChange={(e) =>
+                        updateSignalClarity({ energySnrDb: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[11px] font-mono text-neutral-500">
+                      <span>0 dB · ruido</span>
+                      <span>10 dB · umbral mín.</span>
+                      <span>45 dB · óptima</span>
+                    </div>
+                  </div>
+
+                  {/* Channel Isolation Slider */}
+                  <div className="p-3.5 rounded-lg bg-black border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span className="text-neutral-300">Aislamiento entre Canales</span>
+                      <span
+                        className={`tabular-nums font-semibold ${
+                          selectedSector.signalClarity.channelIsolationPct < 55
+                            ? "text-red-400"
+                            : selectedSector.signalClarity.channelIsolationPct < 80
+                            ? "text-amber-300"
+                            : "text-emerald-400"
+                        }`}
+                      >
+                        {selectedSector.signalClarity.channelIsolationPct}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={selectedSector.signalClarity.channelIsolationPct}
+                      onChange={(e) =>
+                        updateSignalClarity({ channelIsolationPct: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[11px] font-mono text-neutral-500">
+                      <span>0% · cruce total</span>
+                      <span>75% · aceptable</span>
+                      <span>100% · aislado</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: 5 Distorting Environments */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-neutral-400">
+                      Entornos y Fuentes que Distorsionan la Señal
+                    </span>
+                    <span className="text-amber-300 tabular-nums">
+                      Penalización: −{selectedClarity.distortionPenaltyPct}%
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {(Object.keys(DISTORTION_SOURCE_RULES) as DistortionSourceKey[]).map((key) => {
+                      const rule = DISTORTION_SOURCE_RULES[key];
+                      const active = selectedSector.signalClarity.distortionSources[key];
+                      const isHardHold = Boolean(rule.hardHold);
+                      return (
+                        <button
+                          key={key}
+                          onClick={() => toggleDistortionSource(key)}
+                          className={`w-full p-3 rounded-lg border text-left transition cursor-pointer flex items-start justify-between gap-3 ${
+                            active
+                              ? isHardHold
+                                ? "bg-red-950/35 border-red-500/60 text-red-100"
+                                : "bg-amber-950/30 border-amber-500/50 text-amber-100"
+                              : "bg-black border-white/10 text-neutral-300 hover:border-white/25"
+                          }`}
+                        >
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-medium flex flex-wrap items-center gap-2">
+                              <span>{rule.label}</span>
+                              {isHardHold && (
+                                <span className="text-[10px] font-mono text-red-300 border border-red-500/40 px-1.5 py-0.5 rounded">
+                                  NO PERFORAR
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-neutral-400">{rule.detail}</div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-mono shrink-0 tabular-nums ${
+                              active
+                                ? isHardHold
+                                  ? "text-red-300 font-semibold"
+                                  : "text-amber-300 font-semibold"
+                                : "text-neutral-500"
+                            }`}
+                          >
+                            {active ? `ACTIVA (−${rule.penaltyPct}%)` : `INACTIVA`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-neutral-400 tabular-nums">
+                <span>
+                  SNR norm.: <strong className="text-neutral-200">{selectedClarity.snrNormalized}%</strong> · Aislamiento:{" "}
+                  <strong className="text-neutral-200">{selectedClarity.channelIsolationPct}%</strong> · Distorsión:{" "}
+                  <strong className="text-neutral-200">−{selectedClarity.distortionPenaltyPct}%</strong>
+                </span>
+                <span>
+                  Activas:{" "}
+                  <strong className="text-neutral-200">
+                    {selectedClarity.activeDistortions.length}
+                  </strong>{" "}
+                  / 5 · Factor señal:{" "}
+                  <strong className="text-cyan-300">×{selectedClarity.signalFactor.toFixed(2)}</strong>
+                </span>
               </div>
             </div>
 

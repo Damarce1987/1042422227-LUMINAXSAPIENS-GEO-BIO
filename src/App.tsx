@@ -25,6 +25,7 @@ import { LuminaOfSolLegacyView } from "./components/LuminaOfSolLegacyView";
 import { NexusRwaInfrastructureView } from "./components/NexusRwaInfrastructureView";
 import { LuminaExpansionGuardView } from "./components/LuminaExpansionGuardView";
 import { LuminaSovereignIntelligenceView } from "./components/LuminaSovereignIntelligenceView";
+import { QuantumPolicyComplianceView } from "./components/QuantumPolicyComplianceView";
 
 import {
   INITIAL_SENSOR_NODES,
@@ -403,7 +404,9 @@ export default function App() {
         )}
 
         {currentTab === "quantum_nexus" && (
-          <LuminaQuantumNexusView />
+          <LuminaQuantumNexusView
+            onOpenQuantumCompliance={() => setCurrentTab("quantum_compliance")}
+          />
         )}
 
         {currentTab === "sapiens_projects" && (
@@ -419,7 +422,9 @@ export default function App() {
         )}
 
         {currentTab === "vida_quantum_labs" && (
-          <VidaQuantumLabsView />
+          <VidaQuantumLabsView
+            onOpenQuantumCompliance={() => setCurrentTab("quantum_compliance")}
+          />
         )}
 
         {currentTab === "refinery_wellhead" && (
@@ -448,6 +453,12 @@ export default function App() {
 
         {currentTab === "sovereign_ict" && (
           <LuminaSovereignIntelligenceView />
+        )}
+
+        {currentTab === "quantum_compliance" && (
+          <QuantumPolicyComplianceView
+            onNavigateTab={(tab) => setCurrentTab(tab)}
+          />
         )}
       </main>
 

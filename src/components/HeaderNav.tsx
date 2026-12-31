@@ -57,7 +57,8 @@ export type NavTab =
   | "lumina_legacy"
   | "nexus_rwa_infra"
   | "expansion_guard"
-  | "sovereign_ict";
+  | "sovereign_ict"
+  | "quantum_compliance";
 
 
 interface HeaderNavProps {
@@ -255,6 +256,14 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       description: "Carpetas 00_sandbox..99_archivo, validador RegistroEstandarLumina, cuarentena QRT-*, canarios 0 fugas y puerta local-nube 6/6",
       badge: "CERO ERROR",
       icon: FolderLock,
+    },
+    {
+      id: "quantum_compliance",
+      label: "Licencias & PQC",
+      category: "SEGURIDAD",
+      description: "Puerta de salida 4/4, Cuántica vs. PQC (FIPS 203/204/205), reglas BIS/EAR, auditoría de package.json y escáner pre-salida",
+      badge: "PUERTA 4/4",
+      icon: Scale,
     },
 
     // 3. Núcleo & Inteligencia
@@ -557,6 +566,20 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <Target className="w-3.5 h-3.5 text-emerald-400" />
             <span className="hidden sm:inline">Motor ICT &amp; SFM</span>
             <span className="sm:hidden">ICT / SFM</span>
+          </button>
+
+          <button
+            id="open-quantum-compliance-btn"
+            onClick={() => onSelectTab("quantum_compliance")}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-[11px] tracking-widest uppercase font-mono transition cursor-pointer ${
+              currentTab === "quantum_compliance"
+                ? "bg-amber-500/25 text-amber-200 border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.3)] font-bold ring-1 ring-amber-400/50"
+                : "border-amber-500/40 bg-amber-950/40 hover:bg-amber-500/20 text-amber-300"
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden sm:inline">Licencias &amp; PQC</span>
+            <span className="sm:hidden">PQC</span>
           </button>
 
           <button

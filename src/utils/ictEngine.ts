@@ -330,6 +330,142 @@ export function evaluateIct(
   };
 }
 
+export type FrequencyBandKey = "ULF_0.1_10HZ" | "LF_10HZ_10KHZ" | "RF_10KHZ_100MHZ";
+
+export type DistortionSourceKey =
+  | "ruido_em_urbano"
+  | "sobrecarga_conductiva"
+  | "microsismo_ambiental"
+  | "interferencia_canal"
+  | "residuo_sandbox";
+
+export interface SignalClarityInput {
+  frequencyBand: FrequencyBandKey;
+  energySnrDb: number;
+  channelIsolationPct: number;
+  distortionSources: Record<DistortionSourceKey, boolean>;
+}
+
+export interface SignalClarityResult {
+  clarityScore: number;
+  snrNormalized: number;
+  channelIsolationPct: number;
+  distortionPenaltyPct: number;
+  activeDistortions: string[];
+  signalFactor: number;
+  clarityStatus: "CLARA" | "ATENUADA" | "DISTORSIONADA";
+  noDrillBecauseSignal: boolean;
+  message: string;
+}
+
+export const FREQUENCY_BAND_META: Record<
+  FrequencyBandKey,
+  { label: string; range: string; focus: string }
+> = {
+  "ULF_0.1_10HZ": {
+    label: "Ultra Baja (ULF)",
+    range: "0.1 Hz – 10 Hz",
+    focus: "Estructuras profundas y acuíferos regionales",
+  },
+  LF_10HZ_10KHZ: {
+    label: "Baja Frecuencia (LF)",
+    range: "10 Hz – 10 kHz",
+    focus: "Salmueras, litio y conductividad del subsuelo",
+  },
+  RF_10KHZ_100MHZ: {
+    label: "Radiofrecuencia (RF)",
+    range: "10 kHz – 100 MHz",
+    focus: "Estratos someros e hidrogeología local",
+  },
+};
+
+export const DISTORTION_SOURCE_RULES: Record<
+  DistortionSourceKey,
+  { label: string; penaltyPct: number; detail: string; hardHold?: boolean }
+> = {
+  ruido_em_urbano: {
+    label: "Ruido EM urbano / líneas eléctricas",
+    penaltyPct: 16,
+    detail: "Armónicos 50/60 Hz degradan la lectura espectral",
+  },
+  sobrecarga_conductiva: {
+    label: "Sobrecarga conductiva / salinidad superficial",
+    penaltyPct: 14,
+    detail: "Atenúa energía en profundidad y genera falsos positivos",
+  },
+  microsismo_ambiental: {
+    label: "Fondo microsísmico / vibración externa",
+    penaltyPct: 12,
+    detail: "Contamina el canal tectónico y eleva el piso de ruido",
+  },
+  interferencia_canal: {
+    label: "Interferencia entre canales (crosstalk)",
+    penaltyPct: 18,
+    detail: "Mezcla lecturas entre bandas y rompe la trazabilidad",
+  },
+  residuo_sandbox: {
+    label: "Residuo de entorno de pruebas (Sandbox)",
+    penaltyPct: 35,
+    detail: "Dato no productivo contaminando la señal operativa",
+    hardHold: true,
+  },
+};
+
+export function evaluateSignalClarity(input: SignalClarityInput): SignalClarityResult {
+  const snrClamped = Math.max(0, Math.min(45, Number.isFinite(input.energySnrDb) ? input.energySnrDb : 0));
+  const snrNormalized = Math.round((snrClamped / 35) * 100);
+  const snrScore = Math.min(100, snrNormalized);
+  const isolation = clampScore(input.channelIsolationPct);
+
+  const activeKeys = (Object.keys(DISTORTION_SOURCE_RULES) as DistortionSourceKey[]).filter(
+    (k) => input.distortionSources[k]
+  );
+  const activeDistortions = activeKeys.map((k) => DISTORTION_SOURCE_RULES[k].label);
+  const distortionPenaltyPct = Math.min(
+    80,
+    activeKeys.reduce((sum, k) => sum + DISTORTION_SOURCE_RULES[k].penaltyPct, 0)
+  );
+  const hasHardSandboxResidue = Boolean(input.distortionSources.residuo_sandbox);
+
+  // Clarity combines energy SNR (50%) and channel isolation (50%), attenuated by environment distortions
+  const baseClarity = snrScore * 0.5 + isolation * 0.5;
+  const distortionMultiplier = Math.max(0.2, 1 - distortionPenaltyPct / 100);
+  const clarityScore = Number((baseClarity * distortionMultiplier).toFixed(1));
+  const signalFactor = Number((clarityScore / 100).toFixed(4));
+
+  const noDrillBecauseSignal = hasHardSandboxResidue || snrClamped < 10 || clarityScore < 55;
+  const clarityStatus: SignalClarityResult["clarityStatus"] = hasHardSandboxResidue || clarityScore < 55
+    ? "DISTORSIONADA"
+    : clarityScore < 75
+    ? "ATENUADA"
+    : "CLARA";
+
+  let message: string;
+  if (hasHardSandboxResidue) {
+    message = "NO PERFORAR: entorno de pruebas (Sandbox) detectado en el canal; purgar señal antes de evaluar.";
+  } else if (snrClamped < 10) {
+    message = `NO PERFORAR AÚN: energía SNR insuficiente (${snrClamped.toFixed(1)} dB < 10 dB); señal bajo el piso de ruido.`;
+  } else if (clarityScore < 55) {
+    message = `NO PERFORAR AÚN: señal distorsionada (claridad ${clarityScore}/100); aislar fuentes de interferencia.`;
+  } else if (clarityScore < 75) {
+    message = `Señal atenuada (${clarityScore}/100): filtrar distorsiones antes de validar el objetivo.`;
+  } else {
+    message = `Señal clara (${clarityScore}/100): frecuencia estable, buena energía SNR y canales aislados.`;
+  }
+
+  return {
+    clarityScore,
+    snrNormalized: Math.min(100, snrNormalized),
+    channelIsolationPct: isolation,
+    distortionPenaltyPct,
+    activeDistortions,
+    signalFactor,
+    clarityStatus,
+    noDrillBecauseSignal,
+    message,
+  };
+}
+
 export async function computeSha256Hex(payload: unknown): Promise<string> {
   const encoded = new TextEncoder().encode(JSON.stringify(payload));
   if (typeof window !== "undefined" && window.crypto?.subtle) {

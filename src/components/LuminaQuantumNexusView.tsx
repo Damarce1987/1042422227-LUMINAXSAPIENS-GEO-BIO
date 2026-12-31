@@ -328,7 +328,13 @@ const createInitialQubits = (count = 4): QubitState[] => {
   }));
 };
 
-export const LuminaQuantumNexusView: React.FC = () => {
+interface LuminaQuantumNexusViewProps {
+  onOpenQuantumCompliance?: () => void;
+}
+
+export const LuminaQuantumNexusView: React.FC<LuminaQuantumNexusViewProps> = ({
+  onOpenQuantumCompliance,
+}) => {
   // Navigation inside Nexus
   const [activeSubTab, setActiveSubTab] = useState<
     "qubit_simulator" | "frequency_filter" | "self_privacy" | "critical_2030" | "semantic_translator"
@@ -664,6 +670,22 @@ export const LuminaQuantumNexusView: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6 p-6 max-w-7xl mx-auto w-full text-white font-sans">
+      {/* Honest Disclosure Banner */}
+      <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div className="text-amber-100 leading-relaxed">
+          <strong className="font-mono text-amber-300">AVISO DE TRANSPARENCIA:</strong>{" "}
+          Esta vista es una simulación conceptual en código clásico (TypeScript/React). No ejecuta hardware cuántico (QPUs), backend Rust/Next.js ni criptografía post-cuántica real.
+        </div>
+        {onOpenQuantumCompliance && (
+          <button
+            onClick={onOpenQuantumCompliance}
+            className="px-3 py-1.5 rounded-lg border border-amber-400/40 bg-black hover:bg-amber-500/15 text-amber-200 font-mono whitespace-nowrap transition cursor-pointer shrink-0"
+          >
+            Ver Políticas &amp; Licencias PQC
+          </button>
+        )}
+      </div>
+
       {/* ----------------------------------------------------------- */}
       {/* 1. TOP HERO BANNER & TECH STACK BADGES                      */}
       {/* ----------------------------------------------------------- */}

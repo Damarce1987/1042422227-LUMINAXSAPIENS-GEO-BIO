@@ -52,7 +52,13 @@ interface ScientificAgent {
   teeEnclaveId: string;
 }
 
-export const VidaQuantumLabsView: React.FC = () => {
+interface VidaQuantumLabsViewProps {
+  onOpenQuantumCompliance?: () => void;
+}
+
+export const VidaQuantumLabsView: React.FC<VidaQuantumLabsViewProps> = ({
+  onOpenQuantumCompliance,
+}) => {
   // Navigation inside VIDA Labs
   const [activeTab, setActiveTab] = useState<
     "AGENTS" | "RWA_TRACEABILITY" | "MIRROR_PRIVACY" | "FREQUENCY_FILTER" | "COPILOT_OUTREACH" | "ROADMAP_2030"
@@ -225,6 +231,22 @@ Cero deuda bancaria, soberanía inmutable y números fríos hacia el horizonte 2
 
   return (
     <div className="space-y-6">
+      {/* Honest Disclosure Banner */}
+      <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div className="text-amber-100 leading-relaxed">
+          <strong className="font-mono text-amber-300">AVISO DE TRANSPARENCIA:</strong>{" "}
+          Agentes científicos, DIDs y fidelidad mostrados aquí son datos de demostración en código clásico (TypeScript/React). No conectan a QPUs, enclaves TEE de hardware ni redes Hedera reales.
+        </div>
+        {onOpenQuantumCompliance && (
+          <button
+            onClick={onOpenQuantumCompliance}
+            className="px-3 py-1.5 rounded-lg border border-amber-400/40 bg-black hover:bg-amber-500/15 text-amber-200 font-mono whitespace-nowrap transition cursor-pointer shrink-0"
+          >
+            Ver Políticas &amp; Licencias PQC
+          </button>
+        )}
+      </div>
+
       {/* ========================================================================= */}
       {/* 1. PROJECT TITLE BANNER: VIDA QUANTUM LABS & GEORWA ENGINE                */}
       {/* ========================================================================= */}
